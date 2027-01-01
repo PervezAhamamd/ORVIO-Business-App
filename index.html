@@ -927,7 +927,7 @@ function variantRowHTML(v = {}) {
     <label class="f">Colour<input class="inp" name="v_color" value="${esc(v.color || "")}" placeholder="Pink"></label>
     <label class="f">Variant SKU (optional)<input class="inp" name="v_sku" value="${esc(v.sku || "")}" placeholder="Auto: ORV-0001"></label>
     <label class="f">Barcode<input class="inp" name="v_barcode" value="${esc(v.barcode || "")}"></label>
-    <label class="f">Stock<input class="inp" name="v_stock" type="number" step="1" value="${esc(v.stock ?? 0)}"></label>
+    <label class="f">Stock${v.reserved ? ` <span class="muted small">(${esc(v.reserved)} reserved)</span>` : ""}<input class="inp" name="v_stock" type="number" step="1" min="0" value="${esc(v.stock ?? 0)}"></label>
     <label class="f">Purchase ৳<input class="inp" name="v_purchase" type="number" step="0.01" min="0" value="${esc(v.purchase_price ?? "")}"></label>
     <label class="f">Selling ৳<input class="inp" name="v_selling" type="number" step="0.01" min="0" value="${esc(v.selling_price ?? "")}"></label>
     <label class="f">Discount ৳<input class="inp" name="v_discount" type="number" step="0.01" min="0" value="${esc(v.discount_price ?? "")}"></label>
@@ -967,7 +967,7 @@ function productForm(product, variants, catNames, suppliers, onDone) {
       <span class="muted small">Current image — choose a file to replace it.</span></div>` : ""}
     <h4 style="margin:20px 0 4px;font-size:14.5px">Variants (size / colour)</h4>
     <p class="hint">Each variant has its own stock and prices. Leave price blank to use the defaults above.
-      Stock typed here sets the opening stock for new variants; for existing variants use Inventory → Adjust so movements are logged. Leave SKU blank and a unique ORV-0001 style SKU is generated automatically for the product and each variant.</p>
+      Stock is editable here: for new variants it sets the opening stock, and changing an existing variant's stock saves the difference as a logged movement in Inventory. Stock cannot be set below the reserved quantity. Leave SKU blank and a unique ORV-0001 style SKU is generated automatically for the product and each variant.</p>
     <div id="variantRows">${(variants.length ? variants : [{}]).map(variantRowHTML).join("")}</div>
     <button type="button" class="btn ghost sm" id="addVariant">＋ Add variant</button>
   </form>`, { wide:true, footer:
@@ -988,6 +988,20 @@ function productForm(product, variants, catNames, suppliers, onDone) {
     if (!form.reportValidity()) return;
     const btn = $("#pfSave", m.el); btn.disabled = true; btn.textContent = "Saving…";
     try {
+      /* Validate typed stock for every variant BEFORE writing anything,
+         so a bad value cannot leave a half-saved product. */
+      const rowData = $$(".vrow", m.el).map(row => {
+        const get = n => row.querySelector(`[name=${n}]`).value.trim();
+        const vid = get("v_id");
+        const old = vid ? variants.find(x => String(x.id) === vid) : null;
+        const typedStock = get("v_stock") === "" ? 0 : Number(get("v_stock"));
+        if (!Number.isInteger(typedStock) || typedStock < 0)
+          throw new Error("Stock must be a whole number of 0 or more.");
+        if (old && typedStock < num(old.reserved))
+          throw new Error(`Stock cannot be below the reserved quantity (${num(old.reserved)})` +
+            `${old.sku ? ` for variant ${old.sku}` : ""}. Complete or cancel the pending orders first.`);
+        return { get, vid, old, typedStock };
+      });
       let imageUrl = p.image_url || null;
       const file = form.elements.image.files[0];
       if (file) imageUrl = publicUrl(await uploadFile("product-images", file, "products"));
@@ -1006,10 +1020,11 @@ function productForm(product, variants, catNames, suppliers, onDone) {
       if (imageUrl && imageUrl !== p.image_url) {
         await sb.from("product_images").insert({ product_id: productId, url: imageUrl });
       }
-      /* Sync variants: update kept, insert new, delete removed. */
+      /* Sync variants: update kept, insert new, delete removed.
+         Existing-variant stock changes go through adjust_stock so every
+         change is movement-logged (never a silent direct stock update). */
       const keptIds = new Set();
-      for (const row of $$(".vrow", m.el)) {
-        const get = n => row.querySelector(`[name=${n}]`).value.trim();
+      for (const { get, vid, old, typedStock } of rowData) {
         const v = {
           product_id: productId, size: get("v_size") || null, color: get("v_color") || null,
           sku: get("v_sku") || null, barcode: get("v_barcode") || null,
@@ -1018,10 +1033,13 @@ function productForm(product, variants, catNames, suppliers, onDone) {
           discount_price: get("v_discount") ? num(get("v_discount")) : payload.discount_price,
           low_stock_limit: num(get("v_low")) || payload.low_stock_limit, status: "active",
         };
-        const vid = get("v_id");
         if (vid) { keptIds.add(vid);
-          await q(sb.from("product_variants").update(v).eq("id", vid)); }
-        else await q(sb.from("product_variants").insert({ ...v, stock: num(get("v_stock")) }));
+          await q(sb.from("product_variants").update(v).eq("id", vid));
+          const delta = typedStock - num(old ? old.stock : 0);
+          if (delta !== 0) await rpc("adjust_stock", { p_variant_id: Number(vid),
+            p_delta: delta, p_reason: "Product edit stock correction", p_kind: "available" });
+        }
+        else await q(sb.from("product_variants").insert({ ...v, stock: typedStock }));
       }
       for (const old of variants) {
         if (!keptIds.has(String(old.id))) {
