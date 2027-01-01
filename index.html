@@ -289,7 +289,12 @@ function toast(msg, kind="ok") {
   setTimeout(() => { t.style.opacity = "0"; t.style.transition = "opacity .3s";
     setTimeout(() => t.remove(), 320); }, 4200);
 }
-const errToast = e => toast((e && e.message) ? e.message : String(e || "Something went wrong"), "err");
+const errToast = e => {
+  const msg = (e && e.message) ? e.message : String(e || "Something went wrong");
+  if ((e && e.code === "23505") || /duplicate key|unique/i.test(msg))
+    return toast(/sku/i.test(msg) ? "That SKU is already in use. Leave SKU blank to auto-generate a unique one." : "That record already exists (duplicate).", "err");
+  toast(msg, "err");
+};
 
 function loadingHTML(msg="Loading…") {
   return `<div class="loading"><div class="spin"></div>${esc(msg)}</div>`;
@@ -872,7 +877,7 @@ async function viewProducts(el) {
         const records = parseCSV(await file.text());
         if (!records.length) return toast("No rows found in that CSV.", "err");
         if (!await confirmDialog("Import products?",
-          `${records.length} row(s) will be imported. Rows with the same product name + SKU are grouped as variants of one product.`,
+          `${records.length} row(s) will be imported. Rows with the same product name + SKU are grouped as variants of one product. Blank SKUs are auto-generated (ORV-0001 style).`,
           "Import")) return;
         let created = 0, failed = 0;
         const groups = {};
@@ -893,7 +898,7 @@ async function viewProducts(el) {
             for (const r of rowsG) {
               await q(sb.from("product_variants").insert({
                 product_id: prod.id, size: r.size || null, color: r.color || null,
-                sku: r.variant_sku || r.sku || null, barcode: r.barcode || null,
+                sku: r.variant_sku || null, barcode: r.barcode || null,
                 stock: num(r.stock), purchase_price: num(r.purchase_price),
                 selling_price: num(r.selling_price),
                 discount_price: r.discount_price ? num(r.discount_price) : null,
@@ -917,7 +922,7 @@ function variantRowHTML(v = {}) {
     <input type="hidden" name="v_id" value="${esc(v.id || "")}">
     <label class="f">Size<input class="inp" name="v_size" value="${esc(v.size || "")}" placeholder="0-3M / M"></label>
     <label class="f">Colour<input class="inp" name="v_color" value="${esc(v.color || "")}" placeholder="Pink"></label>
-    <label class="f">Variant SKU<input class="inp" name="v_sku" value="${esc(v.sku || "")}"></label>
+    <label class="f">Variant SKU (optional)<input class="inp" name="v_sku" value="${esc(v.sku || "")}" placeholder="Auto: ORV-0001"></label>
     <label class="f">Barcode<input class="inp" name="v_barcode" value="${esc(v.barcode || "")}"></label>
     <label class="f">Stock<input class="inp" name="v_stock" type="number" step="1" value="${esc(v.stock ?? 0)}"></label>
     <label class="f">Purchase ৳<input class="inp" name="v_purchase" type="number" step="0.01" min="0" value="${esc(v.purchase_price ?? "")}"></label>
@@ -934,7 +939,7 @@ function productForm(product, variants, catNames, suppliers, onDone) {
     <div class="grid2">
       <label class="f">Product name <span class="req">*</span>
         <input class="inp" name="name" required value="${esc(p.name || "")}" placeholder="Baby Girl Floral Dress"></label>
-      <label class="f">SKU<input class="inp" name="sku" value="${esc(p.sku || "")}" placeholder="ORV-BD-001"></label>
+      <label class="f">SKU (optional — auto-generated)<input class="inp" name="sku" value="${esc(p.sku || "")}" placeholder="Auto: ORV-0001"></label>
       <label class="f">Category<input class="inp" name="category" list="catList" value="${esc(p.category || "")}" placeholder="Baby Dress">
         <datalist id="catList">${catNames.map(c => `<option value="${esc(c)}">`).join("")}</datalist></label>
       <label class="f">Brand<input class="inp" name="brand" value="${esc(p.brand || "Orvio")}"></label>
@@ -959,7 +964,7 @@ function productForm(product, variants, catNames, suppliers, onDone) {
       <span class="muted small">Current image — choose a file to replace it.</span></div>` : ""}
     <h4 style="margin:20px 0 4px;font-size:14.5px">Variants (size / colour)</h4>
     <p class="hint">Each variant has its own stock and prices. Leave price blank to use the defaults above.
-      Stock typed here sets the opening stock for new variants; for existing variants use Inventory → Adjust so movements are logged.</p>
+      Stock typed here sets the opening stock for new variants; for existing variants use Inventory → Adjust so movements are logged. Leave SKU blank and a unique ORV-0001 style SKU is generated automatically for the product and each variant.</p>
     <div id="variantRows">${(variants.length ? variants : [{}]).map(variantRowHTML).join("")}</div>
     <button type="button" class="btn ghost sm" id="addVariant">＋ Add variant</button>
   </form>`, { wide:true, footer:
