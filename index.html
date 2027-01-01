@@ -46,7 +46,7 @@ textarea.inp{resize:vertical;min-height:64px}
   font-weight:700;font-size:13.5px;background:var(--deep);color:#fff;transition:filter .15s,transform .05s;white-space:nowrap}
 .btn:hover{filter:brightness(1.12)} .btn:active{transform:translateY(1px)}
 .btn:disabled{opacity:.55;cursor:not-allowed}
-.btn.sage{background:var(--sage)} .btn.ghost{background:#fff;border-color:var(--line);color:var(--charcoal)}
+.btn.sage{background:var(--deep)} .btn.ghost{background:#fff;border-color:var(--line);color:var(--charcoal)}
 .btn.ghost:hover{background:var(--cream)} .btn.danger{background:var(--bad)} .btn.warn{background:#b07d1e}
 .btn.sm{padding:6px 11px;font-size:12.5px;border-radius:8px}
 .btn.block{width:100%;justify-content:center;padding:12px}
@@ -303,7 +303,7 @@ function statusBadge(s) {
     pending:"warn", confirmed:"sage", shipped:"sage", processing:"sage", partial:"warn",
     unpaid:"bad", cancelled:"bad", canceled:"bad", returned:"warn", refunded:"warn",
     archived:"grey", draft:"grey", failed:"bad", hold:"warn", in_transit:"sage",
-    out_for_delivery:"sage", exchanged:"warn", received:"ok", in_stock:"ok",
+    out_for_delivery:"sage", exchange:"warn", ready_to_ship:"sage", received:"ok", in_stock:"ok",
     low_stock:"warn", out_of_stock:"bad", new:"sage", packed:"sage", picked_up:"sage"};
   return `<span class="badge ${map[v] || ""}">${esc(titleCase(s || "—"))}</span>`;
 }
@@ -816,7 +816,7 @@ async function viewProducts(el) {
         <select class="inp" id="pColor"><option value="">All colours</option>
           ${colors.map(c => `<option ${prodState.color===c?"selected":""}>${esc(c)}</option>`).join("")}</select>
         <select class="inp" id="pStatus"><option value="">Any status</option>
-          ${["active","draft","archived"].map(s =>
+          ${["active","inactive","archived"].map(s =>
             `<option value="${s}" ${prodState.status===s?"selected":""}>${titleCase(s)}</option>`).join("")}</select>
       </div>
       ${rows ? `<div class="tbl-wrap"><table class="tbl"><thead><tr>
@@ -943,7 +943,7 @@ function productForm(product, variants, catNames, suppliers, onDone) {
         ${suppliers.map(s => `<option value="${s.id}" ${p.supplier_id===s.id?"selected":""}>${esc(s.name)}</option>`).join("")}
       </select></label>
       <label class="f">Status<select class="inp" name="status">
-        ${["active","draft","archived"].map(s =>
+        ${["active","inactive","archived"].map(s =>
           `<option value="${s}" ${(p.status||"active")===s?"selected":""}>${titleCase(s)}</option>`).join("")}
       </select></label>
       <label class="f">Default purchase price ৳<input class="inp" name="purchase_price" type="number" step="0.01" min="0" value="${esc(p.purchase_price ?? "")}"></label>
@@ -1211,7 +1211,7 @@ function adjustStockModal(variant, onDone) {
 /* ================================================================
    ORDERS
    ================================================================ */
-const ORDER_STATUSES = ["pending","confirmed","packed","shipped","delivered","cancelled","returned","exchanged"];
+const ORDER_STATUSES = ["pending","confirmed","processing","packed","ready_to_ship","shipped","delivered","cancelled","returned","exchange"];
 const ordState = { q:"", status:"", page:1 };
 
 async function viewOrders(el) {
@@ -1286,6 +1286,7 @@ async function orderForm(onDone) {
   const advanceRule = settings.advance_rule || {};
   const defaultAdvance = advanceRule.enabled ? num(advanceRule.amount) : 0;
   const methods = settings.payment_methods || ["cod","bkash","nagad","bank","cash"];
+  const orderIdemKey = crypto.randomUUID();
   const m = openModal("New Order", `
   <form id="ordForm">
     <h4 style="margin-bottom:10px;font-size:14.5px">Customer</h4>
@@ -1392,7 +1393,7 @@ async function orderForm(onDone) {
         advance_payment: formNum(form,"advance_payment"),
         payment_method: formVal(form,"payment_method"),
         source: formVal(form,"source"), notes: formVal(form,"notes") || null,
-        status: formVal(form,"status"),
+        status: formVal(form,"status"), idempotency_key: orderIdemKey,
       }});
       toast(`Order ${res?.order_number || ""} created · total ${fmtBDT(res?.total_amount)} · due ${fmtBDT(res?.due_amount)}`);
       state.catalogCache = null; m.close(); onDone();
@@ -1405,7 +1406,7 @@ async function orderDetail(orderId, onDone) {
   try {
     const [order, items, logs, shipments] = await Promise.all([
       q(sb.from("orders").select("*").eq("id", orderId).single()),
-      q(sb.from("order_items").select("*").eq("order_id", orderId)),
+      q(sb.from(isAdmin() ? "order_items" : "order_items_staff").select("*").eq("order_id", orderId)),
       q(sb.from("activity_logs").select("*").eq("entity_type", "order")
         .eq("entity_id", String(orderId)).order("created_at", { ascending:false }).limit(50))
         .catch(() => []),
@@ -1478,18 +1479,22 @@ async function orderDetail(orderId, onDone) {
     $("#odStatusSave", m.el).onclick = async () => {
       const next = $("#odStatus", m.el).value;
       if (next === order.status) return toast("Status is already " + titleCase(next) + ".", "err");
+      const btn = $("#odStatusSave", m.el); btn.disabled = true;
+      const cancelB = $("#odCancel", m.el); if (cancelB) cancelB.disabled = true;
       try { await rpc("update_order_status", { p_order_id: order.id, p_status: next });
         toast("Order marked " + titleCase(next) + ".");
         state.catalogCache = null; m.close(); onDone();
-      } catch (e) { errToast(e); }
+      } catch (e) { errToast(e); btn.disabled = false; if (cancelB) cancelB.disabled = false; }
     };
     const cancelBtn = $("#odCancel", m.el);
     if (cancelBtn) cancelBtn.onclick = async () => {
       if (!await confirmDialog("Cancel this order?",
         "Reserved stock will be released. This cannot be undone.", "Cancel Order", true)) return;
+      cancelBtn.disabled = true;
+      const statusB = $("#odStatusSave", m.el); if (statusB) statusB.disabled = true;
       try { await rpc("update_order_status", { p_order_id: order.id, p_status: "cancelled" });
         toast("Order cancelled."); state.catalogCache = null; m.close(); onDone();
-      } catch (e) { errToast(e); }
+      } catch (e) { errToast(e); cancelBtn.disabled = false; if (statusB) statusB.disabled = false; }
     };
     $("#odReturn", m.el).onclick = () => returnExchangeForm(order, () => { m.close(); onDone(); });
   } catch (e) {
@@ -1505,8 +1510,8 @@ function returnExchangeForm(order, onDone) {
     </div>
     <label class="f" style="margin-top:12px">Reason <span class="req">*</span>
       <textarea class="inp" name="reason" required placeholder="Wrong size, damaged, customer refused…"></textarea></label>
-    <p class="hint" style="margin-top:10px">The order status will be set to Returned/Exchanged.
-      Restock the items from Inventory → Adjust (type: Customer return) once they are back.</p>
+    <p class="hint" style="margin-top:10px">The order status will be set to Returned/Exchange and
+      stock is restored automatically by the system — do not restock manually in Inventory.</p>
     </form>`, { footer:`<button class="btn ghost" id="reCancel">Cancel</button>
       <button class="btn" id="reSave">Save</button>` });
   $("#reCancel", m.el).onclick = m.close;
@@ -1514,14 +1519,15 @@ function returnExchangeForm(order, onDone) {
     const form = $("#reForm", m.el);
     if (!form.reportValidity()) return;
     const type = formVal(form, "type");
+    const btn = $("#reSave", m.el); btn.disabled = true;
     try {
+      await rpc("update_order_status",
+        { p_order_id: order.id, p_status: type === "return" ? "returned" : "exchange" });
       await q(sb.from("returns_exchanges").insert({
         order_id: order.id, type, reason: formVal(form, "reason"),
         refund_amount: formNum(form, "refund_amount"), status: "pending" }));
-      await rpc("update_order_status",
-        { p_order_id: order.id, p_status: type === "return" ? "returned" : "exchanged" });
       toast(titleCase(type) + " recorded."); state.catalogCache = null; m.close(); onDone();
-    } catch (e) { errToast(e); }
+    } catch (e) { errToast(e); btn.disabled = false; }
   };
 }
 async function printInvoice(order, items, nameOf) {
@@ -2360,6 +2366,7 @@ function accountForm(onDone) {
 async function paymentForm(preset, onDone) {
   const accounts = await q(sb.from("accounts").select("*").eq("is_active", true).order("name"))
     .catch(() => []);
+  const payIdemKey = crypto.randomUUID();
   const m = openModal(preset.title || "Record Payment", `
     <form id="payForm"><div class="grid2">
       <label class="f">Amount ৳ <span class="req">*</span>
@@ -2381,6 +2388,7 @@ async function paymentForm(preset, onDone) {
   $("#paySave", m.el).onclick = async () => {
     const form = $("#payForm", m.el);
     if (!form.reportValidity()) return;
+    const btn = $("#paySave", m.el); btn.disabled = true;
     try {
       await rpc("record_payment", { payload: {
         direction: preset.direction, amount: formNum(form,"amount"),
@@ -2389,9 +2397,10 @@ async function paymentForm(preset, onDone) {
         reference_type: preset.reference_type || null,
         reference_id: preset.reference_id ? String(preset.reference_id) : null,
         notes: formVal(form,"notes") || null,
-        payment_date: formVal(form,"payment_date") || todayDhaka() }});
+        payment_date: formVal(form,"payment_date") || todayDhaka(),
+        idempotency_key: payIdemKey }});
       toast("Payment recorded."); m.close(); onDone();
-    } catch (e) { errToast(e); }
+    } catch (e) { errToast(e); btn.disabled = false; }
   };
 }
 
@@ -2419,7 +2428,7 @@ async function viewProfitLoss(el) {
         ${statCard("Revenue", fmtBDT(d.revenue), "delivered / recognised sales", "deep")}
         ${statCard("COGS", fmtBDT(d.cogs), "landed cost of goods sold", "gold")}
         ${statCard("Gross Profit", fmtBDT(d.gross_profit), "revenue − COGS", "deep")}
-        ${statCard("Expenses", fmtBDT(d.expenses_total), "in selected period", "gold")}
+        ${statCard("Expenses", fmtBDT(d.total_expenses), "in selected period", "gold")}
         ${statCard("Refunds", fmtBDT(d.refunds), "returns refunded", "warn")}
         ${statCard("Net Profit", fmtBDT(d.net_profit), "net margin " + margin,
           num(d.net_profit) < 0 ? "bad" : "deep")}
@@ -2435,8 +2444,8 @@ async function viewProfitLoss(el) {
             ${cats.sort((a,b) => num(b.total)-num(a.total)).map(c => `<tr>
               <td>${esc(titleCase(c.category || "miscellaneous"))}</td>
               <td class="num bold">${fmtBDT(c.total)}</td>
-              <td class="num">${num(d.expenses_total) > 0
-                ? (num(c.total)/num(d.expenses_total)*100).toFixed(1) + "%" : "—"}</td></tr>`).join("")}
+              <td class="num">${num(d.total_expenses) > 0
+                ? (num(c.total)/num(d.total_expenses)*100).toFixed(1) + "%" : "—"}</td></tr>`).join("")}
             </tbody></table></div>` : emptyHTML("No expenses in this period.", "💸")}
         </div>
       </div>
@@ -2464,7 +2473,7 @@ async function viewProfitLoss(el) {
       downloadCSV("orvio-profit-loss.csv", [
         ["Orvio Profit & Loss", `${plState.from} to ${plState.to}`],
         ["Revenue", d.revenue], ["COGS", d.cogs], ["Gross profit", d.gross_profit],
-        ["Expenses total", d.expenses_total], ["Refunds", d.refunds],
+        ["Expenses total", d.total_expenses], ["Refunds", d.refunds],
         ["Net profit", d.net_profit], [],
         ["Expense category", "Amount"],
         ...cats.map(c => [c.category, c.total])]);
@@ -2563,7 +2572,7 @@ async function loadReport() {
     const cats = Array.isArray(d.expenses_by_category) ? d.expenses_by_category
       : Object.entries(d.expenses_by_category || {}).map(([category,total]) => ({category,total}));
     rows = [["Revenue", d.revenue], ["COGS", d.cogs], ["Gross profit", d.gross_profit],
-      ["Expenses", d.expenses_total], ["Refunds", d.refunds], ["Net profit", d.net_profit],
+      ["Expenses", d.total_expenses], ["Refunds", d.refunds], ["Net profit", d.net_profit],
       ...cats.map(c => ["Expense · " + titleCase(c.category), c.total])]
       .map(([item, amount]) => ({ item, amount }));
     cols = [["item","Item"],["amount","Amount ৳","num"]];
