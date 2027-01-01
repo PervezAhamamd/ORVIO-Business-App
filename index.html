@@ -838,11 +838,13 @@ async function viewProducts(el) {
     bindPager(el, () => prodState.page, p => prodState.page = p, render);
     $("#pAdd").onclick = () => productForm(null, [], catNames, suppliers || [], () => viewProducts(el));
     $$("[data-edit]", el).forEach(b => b.onclick = () => {
-      const p = products.find(x => x.id === b.dataset.edit);
-      productForm(p, byProduct[p.id] || [], catNames, suppliers || [], () => viewProducts(el));
+      const p = products.find(x => String(x.id) === b.dataset.edit);
+      if (!p) return toast("Product not found. Refresh and try again.", "err");
+      productForm(p, (byProduct[p.id] || []).filter(v => v.status !== "archived"), catNames, suppliers || [], () => viewProducts(el));
     });
     $$("[data-archive]", el).forEach(b => b.onclick = async () => {
-      const p = products.find(x => x.id === b.dataset.archive);
+      const p = products.find(x => String(x.id) === b.dataset.archive);
+      if (!p) return toast("Product not found. Refresh and try again.", "err");
       const next = p.status === "archived" ? "active" : "archived";
       try { await q(sb.from("products").update({ status: next }).eq("id", p.id));
         toast(next === "archived" ? "Product archived." : "Product restored.");
@@ -850,7 +852,8 @@ async function viewProducts(el) {
       } catch (e) { errToast(e); }
     });
     $$("[data-del]", el).forEach(b => b.onclick = async () => {
-      const p = products.find(x => x.id === b.dataset.del);
+      const p = products.find(x => String(x.id) === b.dataset.del);
+      if (!p) return toast("Product not found. Refresh and try again.", "err");
       if (!await confirmDialog("Delete product?",
         `"${p.name}" and its variants will be deleted. Products used in orders/purchases may be blocked by the database — archive instead if so.`,
         "Delete", true)) return;
@@ -991,7 +994,7 @@ function productForm(product, variants, catNames, suppliers, onDone) {
       const payload = {
         name: formVal(form,"name"), sku: formVal(form,"sku") || null,
         category: formVal(form,"category") || null, brand: formVal(form,"brand") || null,
-        supplier_id: formVal(form,"supplier_id") || null, status: formVal(form,"status"),
+        supplier_id: formVal(form,"supplier_id") ? Number(formVal(form,"supplier_id")) : null, status: formVal(form,"status"),
         purchase_price: formNum(form,"purchase_price"), selling_price: formNum(form,"selling_price"),
         discount_price: formVal(form,"discount_price") ? formNum(form,"discount_price") : null,
         low_stock_limit: formNum(form,"low_stock_limit") || 5,
@@ -1021,8 +1024,11 @@ function productForm(product, variants, catNames, suppliers, onDone) {
         else await q(sb.from("product_variants").insert({ ...v, stock: num(get("v_stock")) }));
       }
       for (const old of variants) {
-        if (!keptIds.has(old.id))
-          await q(sb.from("product_variants").delete().eq("id", old.id));
+        if (!keptIds.has(String(old.id))) {
+          try { await q(sb.from("product_variants").delete().eq("id", old.id)); }
+          catch (delErr) { /* variant has order/purchase history: archive instead of deleting */
+            await q(sb.from("product_variants").update({ status: "archived" }).eq("id", old.id)); }
+        }
       }
       toast(product ? "Product updated." : "Product created.");
       state.catalogCache = null; m.close(); onDone();
@@ -1170,7 +1176,7 @@ async function viewInventory(el) {
     $("#iFilter").onchange = e => { invState.filter = e.target.value; invState.page = 1; render(); };
     bindPager(el, () => invState.page, p => invState.page = p, render);
     $$("[data-adjust]", el).forEach(b => b.onclick = () =>
-      adjustStockModal(catalog.find(c => c.variant_id === b.dataset.adjust), () => viewInventory(el)));
+      adjustStockModal(catalog.find(c => String(c.variant_id) === b.dataset.adjust), () => viewInventory(el)));
   };
   render();
 }
